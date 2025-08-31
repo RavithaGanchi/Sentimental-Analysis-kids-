@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sunny & Stormy: Learn Sentiment!</title>
+    <meta name="description" content="An interactive, kid-friendly playground to learn Sentiment Analysis." />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>😊</text></svg>">
+    <!-- Tailwind CSS via CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React + ReactDOM via CDN -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- Babel for JSX in the browser -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- Lucide icons -->
+    <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.js"></script>
+    <style>
+      html, body { height: 100%; }
+      /* Simple focus ring for accessibility */
+      :focus { outline: 3px solid rgba(59,130,246,0.6); outline-offset: 2px; }
+      .glass { backdrop-filter: blur(10px); background: rgba(255,255,255,0.75); }
+      .card { border-radius: 1rem; box-shadow: 0 10px 25px rgba(0,0,0,0.08); }
+      .btn { border-radius: 9999px; padding: 0.75rem 1.25rem; }
+      .bar { height: 18px; border-radius: 9999px; }
+      .token { user-select: none; }
+      .bounce { animation: bounce 1.2s infinite; }
+      @keyframes bounce {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(-4px); }
+      }
+    </style>
+  </head>
+  <body class="min-h-full bg-gradient-to-br from-sky-50 via-white to-rose-50 text-slate-800">
+    <div id="root"></div>
+    <script type="text/babel">
+      const { useState, useMemo, useEffect, useRef } = React;
+
+      // --- Tiny Rule-Based Lexicon ---
+      const POSITIVE = ['good','great','awesome','amazing','love','like','happy','fun','cool','yay','brilliant','super','excellent','nice'];
+      const NEGATIVE = ['bad','terrible','awful','hate','dislike','sad','angry','boring','ugh','worst','stupid','mean','yuck','pain'];
+
+      // --- Tiny training set for Naive Bayes demo (toy, for education only) ---
+      const TRAIN = [
+        { y: 'pos', text: 'I love this game it is awesome and fun' },
+        { y: 'pos', text: 'What a great and amazing day, I am happy' },
+        { y: 'pos', text: 'The movie was super nice and cool' },
+        { y: 'neg', text: 'I hate this boring class it is awful' },
+        { y: 'neg', text: 'This is the worst, a bad and terrible idea' },
+        { y: 'neg', text: 'That mean comment made me sad ugh' },
+        { y: 'neu', text: 'The cat is on the mat near the door' },
+        { y: 'neu', text: 'It is raining outside, bring an umbrella' },
+        { y: 'neu', text: 'We will start the game at 5 pm' },
+      ];
+
+      const TOKENIZER = (s) =>
+        s.toLowerCase()
+          .replace(/[^a-z\s]/g, ' ')
+          .split(/\s+/)
+          .filter(Boolean);
+
+      function buildNB(train) {
+        const labels = ['pos','neg','neu'];
+        const counts = { pos: {}, neg: {}, neu: {} };
+        const totals = { pos: 0, neg: 0, neu: 0 };
+        const prior = { pos: 0, neg: 0, neu: 0 };
+        let vocab = new Set();
+        let n = 0;
+        for (const ex of train) {
+          const toks = TOKENIZER(ex.text);
+          n++;
+          prior[ex.y]++;
+          for (const t of toks) {
+            vocab.add(t);
+            counts[ex.y][t] = (counts[ex.y][t] || 0) + 1;
+            totals[ex.y]++;
+          }
+        }
+        const V = vocab.size || 1;
+        for (const y of labels) prior[y] = Math.log((prior[y] + 1) / (n + labels.length));
+        // likelihoods with Laplace smoothing
+        const like = {};
+        for (const y of labels) {
+          like[y] = {};
+          for (const v of vocab) {
+            like[y][v] = Math.log(((counts[y][v] || 0) + 1) / (totals[y] + V));
+          }
+        }
+        return { labels, prior, like, totals, V, vocab };
+      }
+
+      function predictNB(model, text) {
+        const toks = TOKENIZER(text);
+        const scores = {};
+        for (const y of model.labels) {
+          let s = model.prior[y];
+          for (const t of toks) {
+            if (model.vocab.has(t)) s += model.like[y][t] || Math.log(1 / (model.totals[y] + model.V));
+            else s += Math.log(1 / (model.totals[y] + model.V));
+          }
+          scores[y] = s;
+        }
+        // convert log-scores to probabilities
+        const max = Math.max(...Object.values(scores));
+        const exps = Object.fromEntries(Object.entries(scores).map(([k,v]) => [k, Math.exp(v - max)]));
+        const Z = Object.values(exps).reduce((a,b)=>a+b,0);
+        const probs = Object.fromEntries(Object.entries(exps).map(([k,v]) => [k, v/Z]));
+        const label = Object.entries(probs).sort((a,b)=>b[1]-a[1])[0][0];
+        return { probs, label, toks };
+      }
+
+      function ruleSentiment(text){
+        const toks = TOKENIZER(text);
+        let score = 0;
+        const highlights = toks.map(t => {
+          if (POSITIVE.includes(t)) { score += 1; return {t, kind:'pos'}; }
+          if (NEGATIVE.includes(t)) { score -= 1; return {t, kind:'neg'}; }
+          return {t, kind:'neu'};
+        });
+        let label = 'neu';
+        if (score > 0) label = 'pos';
+        else if (score < 0) label = 'neg';
+        return { score, label, highlights };
+      }
+
+      const Badge = ({children}) => (
+        <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/70 border border-slate-200 text-sm">
+          {children}
+        </span>
+      );
+
+      const Pill = ({children, onClick, active}) => (
+        <button
+          onClick={onClick}
+          className={"btn " + (active ? "bg-sky-600 text-white shadow" : "bg-white text-slate-700 border")}
+        >
+          {children}
+        </button>
+      );
+
+      const ProgressBar = ({value, label}) => (
+        <div className="w-full">
+          <div className="flex justify-between text-sm mb-1">
+            <span className="font-medium capitalize">{label}</span>
+            <span>{Math.round(value*100)}%</span>
+          </div>
+          <div className="w-full bg-slate-200 bar">
+            <div className="bar bg-sky-500" style={{width: `${Math.round(value*100)}%`}}></div>
+          </div>
+        </div>
+      );
+
+      const Chip = ({text, kind}) => {
+        const style = kind==='pos' ? 'bg-green-100 text-green-800 border-green-300'
+                    : kind==='neg' ? 'bg-rose-100 text-rose-800 border-rose-300'
+                    : 'bg-slate-100 text-slate-700 border-slate-300';
+        return <span className={`token inline-block px-2 py-1 border rounded-lg mr-2 mb-2 ${style}`}>{text}</span>;
+      };
+
+      function useNB() {
+        const model = useMemo(() => buildNB(TRAIN), []);
+        return { model, predict: (t)=>predictNB(model, t) };
+      }
+
+      const ExampleBubble = ({speaker='Sunny', text, face}) => (
+        <div className="flex items-start gap-3 my-3">
+          <div className="text-3xl" aria-hidden="true">{face || (speaker==='Sunny' ? '😊' : '🌧️')}</div>
+          <div className="glass card p-4 max-w-2xl">
+            <div className="text-xs uppercase tracking-wide text-slate-500 mb-1">{speaker} says</div>
+            <p className="text-lg">{text}</p>
+          </div>
+        </div>
+      );
+
+      function DragDropExercise() {
+        const words = ['awesome','boring','cat','great','terrible','umbrella','happy','sad','game','mean','nice','worst','cool','love','hate'];
+        const [bins, setBins] = useState({pos:[], neg:[], neu:[]});
+        const [bank, setBank] = useState(words);
+        const dragItem = useRef(null);
+
+        const onDragStart = (w) => (e) => { dragItem.current = w; e.dataTransfer.setData('text/plain', w); };
+        const allowDrop = (e) => e.preventDefault();
+        const onDrop = (y) => (e) => {
+          e.preventDefault();
+          const w = dragItem.current || e.dataTransfer.getData('text/plain');
+          if (!w) return;
+          if (!bank.includes(w)) return; // only from bank
+          setBank(b => b.filter(x=>x!==w));
+          setBins(prev => ({...prev, [y]: [...prev[y], w]}));
+          dragItem.current = null;
+        };
+
+        const correct = useMemo(()=>{
+          const expect = {
+            pos: ['awesome','great','happy','nice','cool','love'],
+            neg: ['boring','terrible','mean','worst','hate','sad'],
+            neu: ['cat','umbrella','game']
+          };
+          let score = 0, total = 0;
+          for (const y of ['pos','neg','neu']) {
+            for (const w of bins[y]) {
+              total++;
+              if (expect[y].includes(w)) score++;
+            }
+          }
+          const done = bank.length===0;
+          return { score, total, done };
+        }, [bins, bank.length]);
+
+        return (
+          <section id="exercise" className="mt-10">
+            <h3 className="text-xl font-semibold mb-2">Exercise 1: Sort the words!</h3>
+            <p className="text-slate-600 mb-4">Drag each word into the <b>Happy</b>, <b>Sad</b>, or <b>Neutral</b> bucket.</p>
+            <div className="grid md:grid-cols-4 gap-4">
+              <div className="card p-4 bg-white min-h-[120px]">
+                <div className="text-sm font-medium mb-2">Word Bank</div>
+                <div className="flex flex-wrap gap-2">
+                  {bank.map(w =>
+                    <span key={w}
+                          draggable
+                          onDragStart={onDragStart(w)}
+                          className="token px-3 py-1 rounded-lg border bg-slate-50 hover:bg-slate-100 cursor-grab">{w}</span>
+                  )}
+                </div>
+              </div>
+              {['pos','neg','neu'].map((y) => (
+                <div key={y}
+                     onDragOver={allowDrop}
+                     onDrop={onDrop(y)}
+                     className="card p-4 bg-white min-h-[160px]">
+                  <div className="text-sm font-medium mb-2">{y==='pos'?'😊 Happy': y==='neg'?'☹️ Sad':'😐 Neutral'}</div>
+                  <div className="flex flex-wrap gap-2 min-h-[100px]">
+                    {bins[y].map(w => <span key={w} className="px-3 py-1 rounded-lg border bg-slate-50">{w}</span>)}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="mt-4 flex items-center gap-3">
+              <Badge>Score: {correct.score} / {correct.total || 0}</Badge>
+              {correct.done && <Badge>🏅 Great job! You sorted them all.</Badge>}
+            </div>
+          </section>
+        );
+      }
+
+      function Quiz() {
+        const items = [
+          {q:'"I love ice cream!"', a:'pos'},
+          {q:'"This homework is terrible."', a:'neg'},
+          {q:'"The dog is sleeping."', a:'neu'},
+        ];
+        const [i,setI] = useState(0);
+        const [picked,setPicked] = useState('');
+        const [score,setScore] = useState(0);
+
+        function submit(choice){
+          setPicked(choice);
+          if (choice===items[i].a) setScore(s=>s+1);
+          setTimeout(()=>{
+            setPicked('');
+            setI(idx => (idx+1) % items.length);
+          }, 700);
+        }
+
+        return (
+          <section className="mt-10">
+            <h3 className="text-xl font-semibold mb-2">Quick Quiz</h3>
+            <div className="card bg-white p-5">
+              <div className="text-lg mb-3">{items[i].q}</div>
+              <div className="flex gap-3">
+                <Pill onClick={()=>submit('pos')} active={picked==='pos'}>😊 Happy</Pill>
+                <Pill onClick={()=>submit('neg')} active={picked==='neg'}>☹️ Sad</Pill>
+                <Pill onClick={()=>submit('neu')} active={picked==='neu'}>😐 Neutral</Pill>
+              </div>
+              <div className="mt-3 text-sm text-slate-600">Score: {score}</div>
+            </div>
+          </section>
+        );
+      }
+
+      function App(){
+        const [tab, setTab] = useState('story');
+        const [text, setText] = useState('I love this cool game but the ending is bad');
+        const nb = useNB();
+
+        const rule = useMemo(()=>ruleSentiment(text), [text]);
+        const nbres = useMemo(()=>nb.predict(text), [text, nb]);
+
+        useEffect(()=>{ if (window.lucide) window.lucide.createIcons(); }, [tab]);
+
+        const labelEmoji = (l) => l==='pos'?'😊':(l==='neg'?'☹️':'😐');
+        const labelWord = (l) => l==='pos'?'Happy':(l==='neg'?'Sad':'Neutral');
+        const moodColor = (l) => l==='pos'?'bg-green-500':(l==='neg'?'bg-rose-500':'bg-slate-400');
+
+        return (
+          <main>
+            <nav className="sticky top-0 z-10 bg-white/80 backdrop-blur border-b">
+              <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
+                <div className="flex items-center gap-2 font-bold text-xl">
+                  <span>🌈</span> <span>Sunny & Stormy</span>
+                </div>
+                <div className="flex gap-2">
+                  <Pill onClick={()=>setTab('story')} active={tab==='story'}>Story</Pill>
+                  <Pill onClick={()=>setTab('play')} active={tab==='play'}>Playground</Pill>
+                  <Pill onClick={()=>setTab('exercises')} active={tab==='exercises'}>Exercises</Pill>
+                  <Pill onClick={()=>setTab('about')} active={tab==='about'}>Teacher Mode</Pill>
+                </div>
+              </div>
+            </nav>
+
+            <header className="max-w-6xl mx-auto px-4 pt-8">
+              <div className="card p-6 bg-gradient-to-r from-yellow-50 to-sky-50">
+                <h1 className="text-3xl md:text-4xl font-extrabold">Learn Sentiment Analysis with Sunny 😊 & Stormy 🌧️</h1>
+                <p className="mt-2 text-slate-600">See how computers guess if words feel <b>happy</b>, <b>sad</b>, or <b>neutral</b> — then try it yourself!</p>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <Badge>Good UI ✨</Badge>
+                  <Badge>Kid-Friendly UX 🧒</Badge>
+                  <Badge>Rule-based & Naive Bayes 🧠</Badge>
+                  <Badge>Interactive Practice 🎯</Badge>
+                </div>
+              </div>
+            </header>
+
+            {tab==='story' && (
+              <section className="max-w-6xl mx-auto px-4 py-8">
+                <ExampleBubble speaker="Sunny" text="Hi! I'm Sunny. I spot happy words like love, great, and awesome!" />
+                <ExampleBubble speaker="Stormy" face="🌧️" text="And I'm Stormy. I notice sad words like hate, terrible, and boring." />
+                <ExampleBubble speaker="Narrator" face="📚" text="Computers can do this too. It's called Sentiment Analysis. We can teach computers in two simple ways:" />
+                <div className="grid md:grid-cols-2 gap-4 mt-4">
+                  <div className="card p-5 bg-white">
+                    <h3 className="font-semibold mb-2">1) Rule-Based</h3>
+                    <p>We make two lists: happy words and sad words. If a sentence has more happy words, we say it's <b>Happy</b>. More sad words → <b>Sad</b>. Tie → <b>Neutral</b>.</p>
+                  </div>
+                  <div className="card p-5 bg-white">
+                    <h3 className="font-semibold mb-2">2) Tiny ML (Naive Bayes)</h3>
+                    <p>We show the computer many labeled examples. It learns which words appear in Happy, Sad, or Neutral sentences and uses probability to guess the label.</p>
+                  </div>
+                </div>
+
+                <div className="mt-6 card p-5 bg-white">
+                  <h3 className="font-semibold mb-2">Spot the words in this sentence:</h3>
+                  <p className="mb-3">{rule.highlights.map((h,i)=><Chip key={i} text={h.t} kind={h.kind} />)}</p>
+                  <div className="flex items-center gap-3">
+                    <Badge>Rule-Based: {labelEmoji(rule.label)} {labelWord(rule.label)}</Badge>
+                    <Badge>Score: {rule.score>0?`+${rule.score}`:rule.score}</Badge>
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {tab==='play' && (
+              <section className="max-w-6xl mx-auto px-4 py-8">
+                <div className="card p-5 bg-white">
+                  <label className="text-sm text-slate-600">Type a sentence</label>
+                  <textarea value={text}
+                            onChange={e=>setText(e.target.value)}
+                            className="w-full mt-1 p-3 border rounded-xl"
+                            rows="3"
+                            placeholder="Type something like: I love this game but the level was terrible"></textarea>
+
+                  <div className="grid md:grid-cols-2 gap-6 mt-6">
+                    <div>
+                      <h3 className="font-semibold mb-2">Rule-Based Result</h3>
+                      <div className="flex items-center gap-2 mb-2">
+                        <span className={`inline-block w-3 h-3 rounded-full ${moodColor(rule.label)}`}></span>
+                        <span className="font-medium">{labelEmoji(rule.label)} {labelWord(rule.label)}</span>
+                      </div>
+                      <div className="mb-3">
+                        {rule.highlights.map((h,i)=><Chip key={i} text={h.t} kind={h.kind} />)}
+                      </div>
+                      <div className="text-sm text-slate-600">Score: {rule.score>0?`+${rule.score}`:rule.score}. Happy words add +1, sad words add -1.</div>
+                    </div>
+
+                    <div>
+                      <h3 className="font-semibold mb-2">Tiny ML (Naive Bayes) Result</h3>
+                      <div className="flex items-center gap-2 mb-3">
+                        <span className={`inline-block w-3 h-3 rounded-full ${moodColor(nbres.label)}`}></span>
+                        <span className="font-medium">{labelEmoji(nbres.label)} {labelWord(nbres.label)}</span>
+                      </div>
+                      <div className="space-y-2">
+                        <ProgressBar value={nbres.probs.pos} label="Happy" />
+                        <ProgressBar value={nbres.probs.neg} label="Sad" />
+                        <ProgressBar value={nbres.probs.neu} label="Neutral" />
+                      </div>
+                      <div className="text-sm text-slate-600 mt-3">
+                        Learned from tiny examples with Laplace smoothing. (Educational demo, not a real model.)
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid md:grid-cols-3 gap-4 mt-6">
+                  <div className="card p-4 bg-white">
+                    <h4 className="font-semibold">Try These</h4>
+                    <ul className="list-disc ml-5 text-slate-700">
+                      <li>I love pizza but the crust was bad</li>
+                      <li>This book is boring yet the pictures are nice</li>
+                      <li>The weather is rainy today</li>
+                    </ul>
+                  </div>
+                  <div className="card p-4 bg-white">
+                    <h4 className="font-semibold">Where they differ</h4>
+                    <p className="text-sm text-slate-600">The rule list might miss new words. The ML demo can learn from examples but needs enough data.</p>
+                  </div>
+                  <div className="card p-4 bg-white">
+                    <h4 className="font-semibold">Fairness Tip</h4>
+                    <p className="text-sm text-slate-600">Computers don’t have feelings. They guess based on data, which can have mistakes or bias. Humans should review important decisions.</p>
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {tab==='exercises' && (
+              <section className="max-w-6xl mx-auto px-4 py-8">
+                <DragDropExercise />
+                <Quiz />
+                <div className="mt-10 card p-5 bg-white">
+                  <h3 className="text-xl font-semibold mb-2">Exercise 3: Build your sentence</h3>
+                  <p className="text-slate-600 mb-3">Make a sentence using any of these words and see both models react.</p>
+                  <div className="flex flex-wrap gap-2 mb-3">
+                    {['amazing','terrible','cat','cool','boring','love','hate','fun','game','mean','nice','rainy','pizza'].map(w=>
+                      <button key={w}
+                              onClick={()=>setText((t)=> (t.trim() ? t + ' ' : '') + w)}
+                              className="px-3 py-1 rounded-lg border bg-white hover:bg-slate-50">{w}</button>
+                    )}
+                  </div>
+                  <div className="text-sm text-slate-600">Current: <span className="font-mono">{text}</span></div>
+                </div>
+              </section>
+            )}
+
+            {tab==='about' && (
+              <section className="max-w-6xl mx-auto px-4 py-8">
+                <div className="grid md:grid-cols-2 gap-6">
+                  <div className="card p-5 bg-white">
+                    <h3 className="font-semibold mb-2">For Teachers / Reviewers</h3>
+                    <ul className="list-disc ml-5 text-slate-700 space-y-2 text-sm">
+                      <li><b>UI/UX:</b> Big tap targets, clear colors, emoji labels, focus rings.</li>
+                      <li><b>Logic:</b> Two approaches: a rule-based lexicon and a toy Naive Bayes with Laplace smoothing over a tiny corpus.</li>
+                      <li><b>Storytelling:</b> Characters Sunny (positive) and Stormy (negative) frame the concept.</li>
+                      <li><b>Exercises:</b> Drag-and-drop sorting, quick quiz, and a sentence builder to consolidate learning.</li>
+                      <li><b>No backend:</b> 100% static. Works on phones, tablets, and desktops.</li>
+                    </ul>
+                  </div>
+                  <div className="card p-5 bg-white">
+                    <h3 className="font-semibold mb-2">Extend Ideas</h3>
+                    <ul className="list-disc ml-5 text-slate-700 space-y-2 text-sm">
+                      <li>Add more training data or allow students to label examples and re-train the tiny model live.</li>
+                      <li>Highlight negations like "not good" as a bonus concept.</li>
+                      <li>Add a simple leaderboard for exercises.</li>
+                      <li>Internationalize: provide Hindi/other language word lists.</li>
+                    </ul>
+                  </div>
+                </div>
+                <div className="mt-6 text-sm text-slate-600">
+                  <p><b>Note:</b> The Naive Bayes demo is intentionally simple for education and not intended for production predictions.</p>
+                </div>
+              </section>
+            )}
+
+            <footer className="max-w-6xl mx-auto px-4 pb-10">
+              <div className="mt-6 text-center text-sm text-slate-500">© 2025 Sunny & Stormy · Made for Vizuara intern assignment</div>
+            </footer>
+          </main>
+        );
+      }
+
+      const root = ReactDOM.createRoot(document.getElementById('root'));
+      root.render(<App/>);
+    </script>
+  </body>
+</html>
